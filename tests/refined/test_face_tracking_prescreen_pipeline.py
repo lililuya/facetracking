@@ -296,12 +296,95 @@ class FaceTrackingPrescreenPipelineTests(unittest.TestCase):
             track_payload = json.load(handle)
         self.assertEqual([item["frame_index_in_source"] for item in track_payload["records"]], [0, 2])
         self.assertEqual([item["frame_index_in_clip"] for item in track_payload["records"]], [0, 1])
-        self.assertEqual(track_payload["source_frame_count"], 2)
+        self.assertEqual(track_payload["source_frame_count"], 3)
 
         with open(os.path.join(expected_clip_dir, "meta.json"), "r", encoding="utf-8") as handle:
             meta_payload = json.load(handle)
         self.assertEqual(meta_payload["frame_count"], 2)
+        self.assertEqual(meta_payload["source_frame_count"], 3)
         self.assertAlmostEqual(meta_payload["duration_seconds"], 1.0)
+
+    def test_extract_face_clips_from_video_uses_source_timing_for_min_clip_seconds(self):
+        from face_tracking_prescreen.face_backend import FaceDetection
+        from face_tracking_prescreen.pipeline import extract_face_clips_from_video
+
+        tmpdir = self.make_tempdir()
+        input_video = os.path.join(tmpdir, "input.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        with open(input_video, "wb") as handle:
+            handle.write(b"video")
+
+        frames = [
+            np.full((8, 8, 3), fill_value=10, dtype=np.uint8),
+            np.full((8, 8, 3), fill_value=20, dtype=np.uint8),
+            np.full((8, 8, 3), fill_value=30, dtype=np.uint8),
+            np.full((8, 8, 3), fill_value=40, dtype=np.uint8),
+        ]
+        detections_by_source_value = {
+            10: [FaceDetection(bbox=(1.0, 1.0, 6.0, 6.0), score=0.91)],
+            20: [FaceDetection(bbox=(1.0, 1.0, 6.0, 6.0), score=0.92)],
+            30: [FaceDetection(bbox=(1.0, 1.0, 6.0, 6.0), score=0.93)],
+            40: [FaceDetection(bbox=(1.0, 1.0, 6.0, 6.0), score=0.94)],
+        }
+
+        class FakeBackend:
+            def detect(self, frame):
+                return detections_by_source_value[int(frame[0, 0, 0])]
+
+        class FakeCapture:
+            def __init__(self, capture_frames):
+                self._frames = [frame.copy() for frame in capture_frames]
+                self._index = 0
+
+            def isOpened(self):
+                return True
+
+            def read(self):
+                if self._index >= len(self._frames):
+                    return False, None
+                frame = self._frames[self._index]
+                self._index += 1
+                return True, frame.copy()
+
+            def get(self, prop_id):
+                if prop_id == 5:
+                    return 4.0
+                if prop_id == 7:
+                    return float(len(self._frames))
+                return 0.0
+
+            def release(self):
+                return None
+
+        def fake_write_mp4(path, clip_frames, fps):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as handle:
+                handle.write(b"mp4")
+
+        def fake_write_json(path, payload, *, indent=2):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=indent)
+                handle.write("\n")
+
+        with mock.patch("face_tracking_prescreen.pipeline.cv2.VideoCapture", return_value=FakeCapture(frames)):
+            with mock.patch("face_tracking_prescreen.pipeline.write_mp4", side_effect=fake_write_mp4):
+                with mock.patch("face_tracking_prescreen.pipeline.write_json", side_effect=fake_write_json):
+                    result = extract_face_clips_from_video(
+                        input_video=input_video,
+                        output_root=output_root,
+                        sample_uuid="abc123",
+                        face_backend=FakeBackend(),
+                        sample_id="input",
+                        min_clip_seconds=0.8,
+                        target_fps=2.0,
+                    )
+
+        self.assertEqual(result["clip_dirs"], [])
+        self.assertEqual(result["summary_item"]["status"], "completed_no_clips")
+        self.assertEqual(result["summary_item"]["dropped_segment_count"], 1)
+        self.assertEqual(result["summary_item"]["dropped_segments"][0]["reason"], "shorter_than_min_duration")
+        self.assertAlmostEqual(result["summary_item"]["dropped_segments"][0]["duration_seconds"], 0.75)
 
 
 if __name__ == "__main__":

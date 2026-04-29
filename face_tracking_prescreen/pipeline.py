@@ -167,6 +167,10 @@ def _finalize_track(track: _LiveTrack) -> FaceTrackSegment:
     )
 
 
+def _source_frame_count(segment: FaceTrackSegment) -> int:
+    return int(segment.end_frame) - int(segment.start_frame) + 1
+
+
 def extract_face_track_segments(
     detections_by_frame: list[list[FaceDetection | dict]],
     *,
@@ -271,7 +275,7 @@ def extract_face_track_segments(
     safe_fps = max(float(fps), 1e-6)
     kept_segments: list[FaceTrackSegment] = []
     for segment in completed_segments:
-        duration_seconds = float(len(segment.records)) / safe_fps
+        duration_seconds = float(_source_frame_count(segment)) / safe_fps
         if duration_seconds >= float(min_clip_seconds):
             kept_segments.append(segment)
         else:
@@ -281,7 +285,7 @@ def extract_face_track_segments(
                     "face_track_index": int(segment.face_track_index),
                     "start_frame": int(segment.start_frame),
                     "end_frame": int(segment.end_frame),
-                    "frame_count": len(segment.records),
+                    "frame_count": _source_frame_count(segment),
                     "duration_seconds": duration_seconds,
                 }
             )
@@ -354,7 +358,7 @@ def extract_face_clips_from_video(
 
     extraction = extract_face_track_segments(
         detections_by_frame,
-        fps=clip_fps,
+        fps=fps,
         min_clip_seconds=min_clip_seconds,
         min_bbox_iou=min_bbox_iou,
         source_frame_indices=sample_indices,
@@ -365,6 +369,7 @@ def extract_face_clips_from_video(
     for segment in extraction.kept_segments:
         clip_id = build_face_clip_id(sample_uuid, face_track_index=segment.face_track_index, segment_index=segment.segment_index)
         clip_dir = os.path.join(output_root, "clips", clip_id)
+        source_frame_count = _source_frame_count(segment)
         clip_frames = [frames[int(record.frame_index_in_source)] for record in segment.records]
         write_mp4(os.path.join(clip_dir, "clip.mp4"), clip_frames, clip_fps)
         write_json(
@@ -375,7 +380,7 @@ def extract_face_clips_from_video(
                 "sample_id": sample_id,
                 "source_path": source_path,
                 "source_fps": float(fps),
-                "source_frame_count": len(segment.records),
+                "source_frame_count": source_frame_count,
                 "face_track_index": segment.face_track_index,
                 "segment_index": segment.segment_index,
                 "fps": clip_fps,
@@ -395,7 +400,7 @@ def extract_face_clips_from_video(
                 "source_start_frame": int(segment.records[0].frame_index_in_source),
                 "source_end_frame": int(segment.records[-1].frame_index_in_source),
                 "source_fps": float(fps),
-                "source_frame_count": len(segment.records),
+                "source_frame_count": source_frame_count,
                 "start_frame": int(segment.records[0].frame_index_in_source),
                 "end_frame": int(segment.records[-1].frame_index_in_source),
                 "fps": clip_fps,
