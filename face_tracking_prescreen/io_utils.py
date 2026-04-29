@@ -6,7 +6,7 @@ import numpy as np
 
 
 SOURCE_UUID_MAP_FILENAME = "source_uuid_map.json"
-FACE_CLIP_BATCH_SUMMARY_PATH = os.path.join("face_clip_batches", "batch_summary.json")
+FACE_CLIP_BATCH_SUMMARY_FILENAME = "batch_summary.json"
 COMPLETED_STATUSES = {"completed", "completed_no_clips"}
 
 
@@ -105,7 +105,8 @@ def resolve_or_create_sample_uuid(
 
 
 def update_face_clip_batch_summary(output_root: str, *, input_video: str, item: dict) -> None:
-    summary_path = os.path.join(os.path.abspath(output_root), FACE_CLIP_BATCH_SUMMARY_PATH)
+    output_root = os.path.abspath(output_root)
+    summary_path = os.path.join(output_root, FACE_CLIP_BATCH_SUMMARY_FILENAME)
     payload = read_json_dict(summary_path)
     items = payload.get("items", [])
     if not isinstance(items, list):
@@ -138,8 +139,26 @@ def update_face_clip_batch_summary(output_root: str, *, input_video: str, item: 
     else:
         items[replacement_index] = normalized_item
 
+    source_dirs = []
+    for existing in items:
+        if not isinstance(existing, dict):
+            continue
+        source_path = existing.get("source_path", "")
+        if not source_path:
+            continue
+        source_dirs.append(os.path.dirname(os.path.abspath(source_path)))
+
+    if source_dirs:
+        try:
+            input_dir = os.path.commonpath(source_dirs)
+        except ValueError:
+            input_dir = source_dirs[0]
+    else:
+        input_dir = os.path.dirname(os.path.abspath(input_video))
+
     summary = {
-        "input_video": os.path.abspath(input_video),
+        "input_dir": input_dir,
+        "output_dir": output_root,
         "items": items,
         "video_count_total": len(items),
         "video_count_completed": sum(
@@ -149,10 +168,10 @@ def update_face_clip_batch_summary(output_root: str, *, input_video: str, item: 
             1 for existing in items if isinstance(existing, dict) and existing.get("status") == "failed"
         ),
         "clip_count_kept": sum(
-            int(existing.get("clips_kept", 0)) for existing in items if isinstance(existing, dict)
+            int(existing.get("kept_clip_count", 0) or 0) for existing in items if isinstance(existing, dict)
         ),
         "clip_count_dropped": sum(
-            int(existing.get("clips_dropped", 0)) for existing in items if isinstance(existing, dict)
+            int(existing.get("dropped_segment_count", 0) or 0) for existing in items if isinstance(existing, dict)
         ),
     }
     write_json(summary_path, summary)
