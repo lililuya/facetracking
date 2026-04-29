@@ -95,6 +95,36 @@ class FaceTrackingPrescreenSampleDiscoveryTests(unittest.TestCase):
             ],
         )
 
+    def test_load_input_list_resolves_relative_entries_from_list_file_directory(self):
+        from face_tracking_prescreen.sample_discovery import load_input_list
+
+        tmpdir = self.make_tempdir()
+        list_dir = os.path.join(tmpdir, "lists")
+        videos_dir = os.path.join(tmpdir, "videos")
+        os.makedirs(list_dir)
+        os.makedirs(videos_dir)
+
+        relative_video = os.path.join(videos_dir, "relative.mp4")
+        jsonl_video = os.path.join(videos_dir, "jsonl.mp4")
+        for path in (relative_video, jsonl_video):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("x")
+
+        input_list_path = os.path.join(list_dir, "samples.txt")
+        with open(input_list_path, "w", encoding="utf-8") as handle:
+            handle.write("../videos/relative.mp4\n")
+            handle.write(json.dumps({"input": "../videos/jsonl.mp4", "sample_id": "jsonl-id"}) + "\n")
+
+        records = load_input_list(input_list_path)
+
+        self.assertEqual(
+            records,
+            [
+                {"input": os.path.abspath(relative_video), "sample_id": "relative"},
+                {"input": os.path.abspath(jsonl_video), "sample_id": "jsonl-id"},
+            ],
+        )
+
     def test_load_input_list_rejects_duplicate_explicit_sample_ids(self):
         from face_tracking_prescreen.sample_discovery import load_input_list
 

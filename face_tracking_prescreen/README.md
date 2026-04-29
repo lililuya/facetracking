@@ -110,8 +110,8 @@ python face_tracking_prescreen/run_face_tracking_prescreen.py --input_root "E:/v
 Batch behavior notes:
 
 - if samples are discovered, `source_uuid_map.json` is updated before worker execution so each source gets a stable `sample_uuid`
-- `batch_summary.json` is rewritten from parent-owned results in parallel mode
-- in serial mode, `--continue_on_error` keeps the batch moving when one source fails; otherwise the runner raises immediately after recording the failed item
+- `batch_summary.json` is rewritten from the current run's parent-owned aggregated results in both serial and parallel mode
+- in serial mode, `--continue_on_error` keeps the batch moving when one source fails; backend initialization failures are also recorded into failed summary items for the current run
 - in parallel mode, work is dispatched first and failures are surfaced after parent aggregation; the current implementation does not stop on the first worker failure mid-batch
 
 ## Input List Usage
@@ -137,6 +137,11 @@ Run it with:
 ```bash
 python face_tracking_prescreen/run_face_tracking_prescreen.py --input_list "E:/videos/inputs.jsonl" --output_root "E:/prescreen_out"
 ```
+
+Input-list path notes:
+
+- absolute `input` values are used as-is
+- relative plain-text entries and relative JSONL `input` values are resolved relative to the list file's directory, not the process working directory
 
 ## Multi-GPU Usage
 

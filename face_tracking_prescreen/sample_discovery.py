@@ -43,8 +43,10 @@ def _finalize_sample_ids(records: list[dict]) -> list[dict]:
 
 def load_input_list(input_list: str) -> list[dict]:
     records = []
+    input_list_path = os.path.abspath(input_list)
+    input_list_dir = os.path.dirname(input_list_path)
 
-    with open(input_list, "r", encoding="utf-8") as handle:
+    with open(input_list_path, "r", encoding="utf-8") as handle:
         for raw_line in handle:
             line = raw_line.strip()
             if not line:
@@ -57,6 +59,9 @@ def load_input_list(input_list: str) -> list[dict]:
             else:
                 input_path = line
                 sample_id = ""
+
+            if not os.path.isabs(input_path):
+                input_path = os.path.join(input_list_dir, input_path)
 
             records.append(
                 {

@@ -16,7 +16,6 @@ if __package__ is None or __package__ == "":
     from face_tracking_prescreen.io_utils import (
         rewrite_batch_summary_from_items,
         resolve_or_create_sample_uuid,
-        update_face_clip_batch_summary,
     )
     from face_tracking_prescreen.pipeline import extract_face_clips_from_video
     from face_tracking_prescreen.sample_discovery import discover_samples
@@ -25,7 +24,6 @@ else:
     from .io_utils import (
         resolve_or_create_sample_uuid,
         rewrite_batch_summary_from_items,
-        update_face_clip_batch_summary,
     )
     from .pipeline import extract_face_clips_from_video
     from .sample_discovery import discover_samples
@@ -76,6 +74,18 @@ def _build_failed_summary_item(*, sample_uuid: str, source_path: str, error: Exc
     }
 
 
+def _infer_input_root_hint(samples) -> str:
+    source_paths = [os.path.abspath(sample["input"]) for sample in samples if sample.get("input")]
+    if not source_paths:
+        return ""
+
+    source_dirs = [os.path.dirname(source_path) for source_path in source_paths]
+    try:
+        return os.path.commonpath(source_dirs)
+    except ValueError:
+        return source_dirs[0]
+
+
 def run_serial_batch(
     samples,
     output_root,
@@ -87,8 +97,29 @@ def run_serial_batch(
     backend_factory=InsightFaceBackend,
 ) -> list[dict]:
     output_root = os.path.abspath(output_root)
-    backend = backend_factory(provider=provider, ctx_id=ctx_id)
     summary_items: list[dict] = []
+    input_root_hint = _infer_input_root_hint(samples)
+
+    try:
+        backend = backend_factory(provider=provider, ctx_id=ctx_id)
+    except Exception as exc:
+        for sample in samples:
+            summary_items.append(
+                _build_failed_summary_item(
+                    sample_uuid=sample["sample_uuid"],
+                    source_path=sample["input"],
+                    error=exc,
+                )
+            )
+        rewrite_batch_summary_from_items(
+            output_root,
+            input_root_hint=input_root_hint,
+            items=summary_items,
+        )
+        if not continue_on_error and summary_items:
+            raise
+        return summary_items
+
     for sample in samples:
         source_path = sample["input"]
         sample_id = sample.get("sample_id", "")
@@ -111,23 +142,23 @@ def run_serial_batch(
                 source_path=source_path,
                 error=exc,
             )
-            update_face_clip_batch_summary(
-                output_root,
-                input_video=source_path,
-                item=summary_item,
-            )
             summary_items.append(summary_item)
             if not continue_on_error:
+                rewrite_batch_summary_from_items(
+                    output_root,
+                    input_root_hint=input_root_hint,
+                    items=summary_items,
+                )
                 raise
             continue
 
-        update_face_clip_batch_summary(
-            output_root,
-            input_video=source_path,
-            item=summary_item,
-        )
         summary_items.append(summary_item)
 
+    rewrite_batch_summary_from_items(
+        output_root,
+        input_root_hint=input_root_hint,
+        items=summary_items,
+    )
     return summary_items
 
 
@@ -294,13 +325,7 @@ def run_parallel_batch(
     )
 
     input_root_hint = ""
-    source_paths = [os.path.abspath(sample["input"]) for sample in samples if sample.get("input")]
-    if source_paths:
-        source_dirs = [os.path.dirname(source_path) for source_path in source_paths]
-        try:
-            input_root_hint = os.path.commonpath(source_dirs)
-        except ValueError:
-            input_root_hint = source_dirs[0]
+    input_root_hint = _infer_input_root_hint(samples)
 
     rewrite_batch_summary_from_items(
         output_root,

@@ -106,8 +106,8 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
             return_value=extracted_result,
         ) as extract_mock:
             with mock.patch(
-                "face_tracking_prescreen.run_face_tracking_prescreen.update_face_clip_batch_summary"
-            ) as summary_mock:
+                "face_tracking_prescreen.run_face_tracking_prescreen.rewrite_batch_summary_from_items"
+            ) as rewrite_mock:
                 result = run_serial_batch(
                     samples=samples,
                     output_root=output_root,
@@ -130,10 +130,10 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
             min_clip_seconds=1.25,
             target_fps=15.0,
         )
-        summary_mock.assert_called_once_with(
+        rewrite_mock.assert_called_once_with(
             output_root,
-            input_video=input_video,
-            item=extracted_result["summary_item"],
+            input_root_hint=tmpdir,
+            items=[extracted_result["summary_item"]],
         )
 
     def test_run_serial_batch_records_failed_item_and_reraises_by_default(self):
@@ -152,8 +152,8 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
             side_effect=RuntimeError("boom"),
         ):
             with mock.patch(
-                "face_tracking_prescreen.run_face_tracking_prescreen.update_face_clip_batch_summary"
-            ) as summary_mock:
+                "face_tracking_prescreen.run_face_tracking_prescreen.rewrite_batch_summary_from_items"
+            ) as rewrite_mock:
                 with self.assertRaisesRegex(RuntimeError, "boom"):
                     run_serial_batch(
                         samples=samples,
@@ -166,7 +166,7 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
                         backend_factory=mock.Mock(),
                     )
 
-        summary_item = summary_mock.call_args.kwargs["item"]
+        summary_item = rewrite_mock.call_args.kwargs["items"][0]
         self.assertEqual(summary_item["sample_uuid"], "uuid-1")
         self.assertEqual(summary_item["source_path"], os.path.abspath(input_video))
         self.assertEqual(summary_item["status"], "failed")
@@ -211,8 +211,8 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
             side_effect=[RuntimeError("boom"), second_result],
         ):
             with mock.patch(
-                "face_tracking_prescreen.run_face_tracking_prescreen.update_face_clip_batch_summary"
-            ) as summary_mock:
+                "face_tracking_prescreen.run_face_tracking_prescreen.rewrite_batch_summary_from_items"
+            ) as rewrite_mock:
                 result = run_serial_batch(
                     samples=samples,
                     output_root=output_root,
@@ -241,7 +241,121 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
                 second_result["summary_item"],
             ],
         )
-        self.assertEqual(summary_mock.call_count, 2)
+        rewrite_mock.assert_called_once_with(
+            output_root,
+            input_root_hint=tmpdir,
+            items=result,
+        )
+
+    def test_run_serial_batch_records_backend_init_failure_for_all_samples_when_continue_on_error(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import run_serial_batch
+
+        tmpdir = self.make_tempdir()
+        first_video = os.path.join(tmpdir, "first.mp4")
+        second_video = os.path.join(tmpdir, "second.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        for path in (first_video, second_video):
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+
+        samples = [
+            {"input": first_video, "sample_id": "first", "sample_uuid": "uuid-1"},
+            {"input": second_video, "sample_id": "second", "sample_uuid": "uuid-2"},
+        ]
+        backend_factory = mock.Mock(side_effect=RuntimeError("backend init failed"))
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen.rewrite_batch_summary_from_items"
+        ) as rewrite_mock:
+            result = run_serial_batch(
+                samples=samples,
+                output_root=output_root,
+                provider="buffalo_l",
+                ctx_id=0,
+                min_clip_seconds=1.0,
+                target_fps=None,
+                continue_on_error=True,
+                backend_factory=backend_factory,
+            )
+
+        self.assertEqual(
+            result,
+            [
+                {
+                    "sample_uuid": "uuid-1",
+                    "source_path": os.path.abspath(first_video),
+                    "status": "failed",
+                    "error": "backend init failed",
+                    "kept_clip_count": 0,
+                    "clip_ids": [],
+                    "dropped_segment_count": 0,
+                    "drop_reasons": [],
+                    "dropped_segments": [],
+                },
+                {
+                    "sample_uuid": "uuid-2",
+                    "source_path": os.path.abspath(second_video),
+                    "status": "failed",
+                    "error": "backend init failed",
+                    "kept_clip_count": 0,
+                    "clip_ids": [],
+                    "dropped_segment_count": 0,
+                    "drop_reasons": [],
+                    "dropped_segments": [],
+                },
+            ],
+        )
+        backend_factory.assert_called_once_with(provider="buffalo_l", ctx_id=0)
+        rewrite_mock.assert_called_once_with(
+            output_root,
+            input_root_hint=tmpdir,
+            items=result,
+        )
+
+    def test_run_serial_batch_backend_init_failure_rewrites_summary_before_raising(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import run_serial_batch
+
+        tmpdir = self.make_tempdir()
+        input_video = os.path.join(tmpdir, "video.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        with open(input_video, "wb") as handle:
+            handle.write(b"video")
+
+        samples = [{"input": input_video, "sample_id": "video", "sample_uuid": "uuid-1"}]
+        backend_factory = mock.Mock(side_effect=RuntimeError("backend init failed"))
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen.rewrite_batch_summary_from_items"
+        ) as rewrite_mock:
+            with self.assertRaisesRegex(RuntimeError, "backend init failed"):
+                run_serial_batch(
+                    samples=samples,
+                    output_root=output_root,
+                    provider="buffalo_l",
+                    ctx_id=0,
+                    min_clip_seconds=1.0,
+                    target_fps=None,
+                    continue_on_error=False,
+                    backend_factory=backend_factory,
+                )
+
+        rewrite_mock.assert_called_once_with(
+            output_root,
+            input_root_hint=tmpdir,
+            items=[
+                {
+                    "sample_uuid": "uuid-1",
+                    "source_path": os.path.abspath(input_video),
+                    "status": "failed",
+                    "error": "backend init failed",
+                    "kept_clip_count": 0,
+                    "clip_ids": [],
+                    "dropped_segment_count": 0,
+                    "drop_reasons": [],
+                    "dropped_segments": [],
+                }
+            ],
+        )
 
     def test_main_preassigns_sample_uuids_then_runs_serial_batch_and_returns_zero(self):
         from face_tracking_prescreen.run_face_tracking_prescreen import main
