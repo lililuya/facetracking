@@ -1,0 +1,158 @@
+import json
+import os
+import uuid
+
+import numpy as np
+
+
+SOURCE_UUID_MAP_FILENAME = "source_uuid_map.json"
+FACE_CLIP_BATCH_SUMMARY_PATH = os.path.join("face_clip_batches", "batch_summary.json")
+COMPLETED_STATUSES = {"completed", "completed_no_clips"}
+
+
+def read_json_dict(path: str) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+    if isinstance(payload, dict):
+        return payload
+    return {}
+
+
+def write_json(path: str, payload, *, indent: int | None = 2) -> None:
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=indent)
+        handle.write("\n")
+
+
+def write_mp4(path: str, frames: list[np.ndarray], fps: float) -> None:
+    import cv2
+
+    if not frames:
+        raise ValueError("frames must not be empty")
+
+    height, width = frames[0].shape[:2]
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+
+    writer = cv2.VideoWriter(
+        path,
+        cv2.VideoWriter_fourcc(*"mp4v"),
+        fps,
+        (width, height),
+    )
+    try:
+        for frame in frames:
+            writer.write(frame)
+    finally:
+        writer.release()
+
+
+def get_source_uuid_map_path(output_root: str) -> str:
+    return os.path.join(os.path.abspath(output_root), SOURCE_UUID_MAP_FILENAME)
+
+
+def resolve_or_create_sample_uuid(
+    output_root: str,
+    source_path: str,
+    *,
+    sample_id: str | None = None,
+    working_output_dir: str | None = None,
+) -> str:
+    source_path = os.path.abspath(source_path)
+    map_path = get_source_uuid_map_path(output_root)
+    payload = read_json_dict(map_path)
+    items = payload.get("items", [])
+    if not isinstance(items, list):
+        items = []
+
+    matched_index = None
+    sample_uuid = ""
+
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        if os.path.abspath(item.get("source_path", "")) == source_path:
+            matched_index = index
+            sample_uuid = item.get("sample_uuid", "")
+            break
+
+    if not sample_uuid:
+        sample_uuid = uuid.uuid4().hex
+
+    record = {
+        "sample_uuid": sample_uuid,
+        "sample_id": sample_id if sample_id is not None else "",
+        "source_path": source_path,
+        "working_output_dir": working_output_dir if working_output_dir is not None else "",
+    }
+
+    if matched_index is None:
+        items.append(record)
+    else:
+        items[matched_index] = record
+
+    write_json(map_path, {"items": items})
+    return sample_uuid
+
+
+def update_face_clip_batch_summary(output_root: str, *, input_video: str, item: dict) -> None:
+    summary_path = os.path.join(os.path.abspath(output_root), FACE_CLIP_BATCH_SUMMARY_PATH)
+    payload = read_json_dict(summary_path)
+    items = payload.get("items", [])
+    if not isinstance(items, list):
+        items = []
+
+    normalized_item = dict(item)
+    if "source_path" in normalized_item:
+        normalized_item["source_path"] = os.path.abspath(normalized_item["source_path"])
+
+    replacement_index = None
+    for index, existing in enumerate(items):
+        if not isinstance(existing, dict):
+            continue
+
+        existing_source_path = os.path.abspath(existing.get("source_path", ""))
+        existing_sample_uuid = existing.get("sample_uuid")
+
+        if (
+            normalized_item.get("source_path")
+            and existing_source_path == normalized_item.get("source_path")
+        ) or (
+            normalized_item.get("sample_uuid")
+            and existing_sample_uuid == normalized_item.get("sample_uuid")
+        ):
+            replacement_index = index
+            break
+
+    if replacement_index is None:
+        items.append(normalized_item)
+    else:
+        items[replacement_index] = normalized_item
+
+    summary = {
+        "input_video": os.path.abspath(input_video),
+        "items": items,
+        "video_count_total": len(items),
+        "video_count_completed": sum(
+            1 for existing in items if isinstance(existing, dict) and existing.get("status") in COMPLETED_STATUSES
+        ),
+        "video_count_failed": sum(
+            1 for existing in items if isinstance(existing, dict) and existing.get("status") == "failed"
+        ),
+        "clip_count_kept": sum(
+            int(existing.get("clips_kept", 0)) for existing in items if isinstance(existing, dict)
+        ),
+        "clip_count_dropped": sum(
+            int(existing.get("clips_dropped", 0)) for existing in items if isinstance(existing, dict)
+        ),
+    }
+    write_json(summary_path, summary)
