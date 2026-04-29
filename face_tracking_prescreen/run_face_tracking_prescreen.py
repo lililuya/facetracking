@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--input_root", default="")
     parser.add_argument("--input_list", default="")
     parser.add_argument("--output_root", required=True)
-    parser.add_argument("--min_clip_seconds", required=True, type=float)
+    parser.add_argument("--min_clip_seconds", type=float, default=0.2)
     parser.add_argument("--target_fps", type=float, default=None)
     parser.add_argument("--provider", default="buffalo_l")
     parser.add_argument("--gpus", default="0")
@@ -64,29 +64,23 @@ def _build_failed_summary_item(*, sample_uuid: str, source_path: str, error: Exc
     }
 
 
-def run_serial(args: argparse.Namespace) -> list[dict]:
-    output_root = os.path.abspath(args.output_root)
-    samples = discover_samples(
-        input_video=args.input_video,
-        input_root=args.input_root,
-        input_list=args.input_list,
-        max_samples=args.max_samples,
-    )
-    backend = InsightFaceBackend(
-        provider=args.provider,
-        ctx_id=_resolve_ctx_id(args.gpus),
-    )
-
+def run_serial_batch(
+    samples,
+    output_root,
+    provider,
+    ctx_id,
+    min_clip_seconds,
+    target_fps,
+    continue_on_error,
+    backend_factory=InsightFaceBackend,
+) -> list[dict]:
+    output_root = os.path.abspath(output_root)
+    backend = backend_factory(provider=provider, ctx_id=ctx_id)
     summary_items: list[dict] = []
     for sample in samples:
         source_path = sample["input"]
         sample_id = sample.get("sample_id", "")
-        sample_uuid = resolve_or_create_sample_uuid(
-            output_root,
-            source_path,
-            sample_id=sample_id,
-            working_output_dir="",
-        )
+        sample_uuid = sample["sample_uuid"]
         sample_output_root = os.path.join(output_root, "samples", sample_uuid)
 
         try:
@@ -96,9 +90,8 @@ def run_serial(args: argparse.Namespace) -> list[dict]:
                 sample_uuid=sample_uuid,
                 face_backend=backend,
                 sample_id=sample_id,
-                min_clip_seconds=args.min_clip_seconds,
-                target_fps=args.target_fps,
-                max_samples=args.max_samples,
+                min_clip_seconds=min_clip_seconds,
+                target_fps=target_fps,
             )
             summary_item = result["summary_item"]
         except Exception as exc:
@@ -113,7 +106,7 @@ def run_serial(args: argparse.Namespace) -> list[dict]:
                 item=summary_item,
             )
             summary_items.append(summary_item)
-            if not args.continue_on_error:
+            if not continue_on_error:
                 raise
             continue
 
@@ -127,10 +120,41 @@ def run_serial(args: argparse.Namespace) -> list[dict]:
     return summary_items
 
 
-def main(argv: list[str] | None = None) -> list[dict]:
+def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return run_serial(args)
+    output_root = os.path.abspath(args.output_root)
+    samples = discover_samples(
+        input_video=args.input_video,
+        input_root=args.input_root,
+        input_list=args.input_list,
+        max_samples=args.max_samples,
+    )
+    os.makedirs(output_root, exist_ok=True)
+
+    prepared_samples = []
+    for sample in samples:
+        prepared_sample = dict(sample)
+        source_path = prepared_sample["input"]
+        sample_id = prepared_sample.get("sample_id", "")
+        prepared_sample["sample_uuid"] = resolve_or_create_sample_uuid(
+            output_root,
+            source_path,
+            sample_id=sample_id,
+            working_output_dir="",
+        )
+        prepared_samples.append(prepared_sample)
+
+    run_serial_batch(
+        prepared_samples,
+        output_root,
+        args.provider,
+        _resolve_ctx_id(args.gpus),
+        args.min_clip_seconds,
+        args.target_fps,
+        args.continue_on_error,
+    )
+    return 0
 
 
 if __name__ == "__main__":
