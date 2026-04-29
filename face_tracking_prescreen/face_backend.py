@@ -33,7 +33,14 @@ def bbox_iou(lhs, rhs) -> float:
 
 
 class InsightFaceBackend:
-    def __init__(self, app=None, *, det_thresh: float = 0.0):
+    def __init__(
+        self,
+        provider: str = "buffalo_l",
+        ctx_id: int = 0,
+        *,
+        app=None,
+        det_thresh: float = 0.0,
+    ):
         self._app = app
         self._det_thresh = float(det_thresh)
 
@@ -43,8 +50,8 @@ class InsightFaceBackend:
             except ImportError as exc:
                 raise ImportError("insightface is required when app is not provided") from exc
 
-            self._app = FaceAnalysis()
-            self._app.prepare(ctx_id=0)
+            self._app = FaceAnalysis(name=provider)
+            self._app.prepare(ctx_id=int(ctx_id))
 
     def detect(self, frame) -> list[FaceDetection]:
         results = self._app.get(frame)

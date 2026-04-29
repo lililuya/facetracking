@@ -173,13 +173,19 @@ def extract_face_track_segments(
     fps: float,
     min_clip_seconds: float,
     min_bbox_iou: float = 0.10,
+    source_frame_indices: list[int] | None = None,
 ) -> FaceClipExtractionResult:
     live_tracks: list[_LiveTrack] = []
     completed_segments: list[FaceTrackSegment] = []
     dropped_segments: list[dict] = []
     next_track_index = 1
+    if source_frame_indices is None:
+        source_frame_indices = list(range(len(detections_by_frame)))
+    if len(source_frame_indices) != len(detections_by_frame):
+        raise ValueError("source_frame_indices must match detections_by_frame length")
 
-    for frame_index, frame_detections in enumerate(detections_by_frame):
+    for sampled_frame_index, frame_detections in enumerate(detections_by_frame):
+        frame_index = int(source_frame_indices[sampled_frame_index])
         detections = [_normalize_detection(item) for item in frame_detections]
         if not live_tracks:
             for detection in detections:
@@ -332,7 +338,12 @@ def extract_face_clips_from_video(
     if fps <= 0.0:
         fps = 25.0
 
-    sample_indices = compute_sample_indices(len(frames), max_samples=max_samples)
+    clip_fps = float(target_fps) if target_fps is not None and float(target_fps) > 0 else float(fps)
+    if target_fps is not None and float(target_fps) > 0:
+        sample_indices = compute_sample_indices(len(frames), source_fps=fps, target_fps=float(target_fps))
+    else:
+        sample_indices = compute_sample_indices(len(frames), max_samples=max_samples)
+
     detections_by_frame = []
     for frame_index in sample_indices:
         if hasattr(face_backend, "detect"):
@@ -343,9 +354,10 @@ def extract_face_clips_from_video(
 
     extraction = extract_face_track_segments(
         detections_by_frame,
-        fps=fps,
+        fps=clip_fps,
         min_clip_seconds=min_clip_seconds,
         min_bbox_iou=min_bbox_iou,
+        source_frame_indices=sample_indices,
     )
 
     clip_dirs = []
@@ -353,8 +365,7 @@ def extract_face_clips_from_video(
     for segment in extraction.kept_segments:
         clip_id = build_face_clip_id(sample_uuid, face_track_index=segment.face_track_index, segment_index=segment.segment_index)
         clip_dir = os.path.join(output_root, "clips", clip_id)
-        clip_fps = float(target_fps) if target_fps is not None and float(target_fps) > 0 else float(fps)
-        clip_frames = frames[int(segment.start_frame) : int(segment.end_frame) + 1]
+        clip_frames = [frames[int(record.frame_index_in_source)] for record in segment.records]
         write_mp4(os.path.join(clip_dir, "clip.mp4"), clip_frames, clip_fps)
         write_json(
             os.path.join(clip_dir, "track.json"),
