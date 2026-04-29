@@ -8,7 +8,6 @@ def sample_id_from_input(input_path: str) -> str:
 
 
 def _finalize_sample_ids(records: list[dict]) -> list[dict]:
-    explicit_ids = []
     explicit_id_set = set()
     finalized = []
 
@@ -18,9 +17,9 @@ def _finalize_sample_ids(records: list[dict]) -> list[dict]:
             if sample_id in explicit_id_set:
                 raise ValueError(f"duplicate explicit sample_id: {sample_id}")
             explicit_id_set.add(sample_id)
-            explicit_ids.append(sample_id)
 
-    used_ids = {sample_id: 1 for sample_id in explicit_ids}
+    used_ids = set(explicit_id_set)
+    next_suffix_by_base = {}
 
     for record in records:
         sample_id = record.get("sample_id", "")
@@ -29,9 +28,14 @@ def _finalize_sample_ids(records: list[dict]) -> list[dict]:
             continue
 
         base_id = sample_id_from_input(record["input"])
-        count = used_ids.get(base_id, 0)
-        finalized_id = base_id if count == 0 else f"{base_id}__{count + 1}"
-        used_ids[base_id] = count + 1
+        next_suffix = next_suffix_by_base.get(base_id, 1)
+        while True:
+            finalized_id = base_id if next_suffix == 1 else f"{base_id}__{next_suffix}"
+            if finalized_id not in used_ids:
+                break
+            next_suffix += 1
+        next_suffix_by_base[base_id] = next_suffix + 1
+        used_ids.add(finalized_id)
         finalized.append({"input": record["input"], "sample_id": finalized_id})
 
     return finalized

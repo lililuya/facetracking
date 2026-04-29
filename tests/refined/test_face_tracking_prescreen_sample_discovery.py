@@ -138,6 +138,35 @@ class FaceTrackingPrescreenSampleDiscoveryTests(unittest.TestCase):
             ],
         )
 
+    def test_load_input_list_avoids_explicit_suffixed_collision_with_auto_ids(self):
+        from face_tracking_prescreen.sample_discovery import load_input_list
+
+        tmpdir = self.make_tempdir()
+        first = os.path.join(tmpdir, "foo.mp4")
+        second = os.path.join(tmpdir, "other", "foo.mp4")
+        third = os.path.join(tmpdir, "bar.mp4")
+        os.makedirs(os.path.dirname(second))
+        for path in (first, second, third):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("x")
+
+        input_list_path = os.path.join(tmpdir, "suffixed_collision.jsonl")
+        with open(input_list_path, "w", encoding="utf-8") as handle:
+            handle.write(first + "\n")
+            handle.write(json.dumps({"input": third, "sample_id": "foo__2"}) + "\n")
+            handle.write(second + "\n")
+
+        records = load_input_list(input_list_path)
+
+        self.assertEqual(
+            records,
+            [
+                {"input": os.path.abspath(first), "sample_id": "foo"},
+                {"input": os.path.abspath(third), "sample_id": "foo__2"},
+                {"input": os.path.abspath(second), "sample_id": "foo__3"},
+            ],
+        )
+
     def test_discover_samples_requires_exactly_one_input_mode(self):
         from face_tracking_prescreen.sample_discovery import discover_samples
 
