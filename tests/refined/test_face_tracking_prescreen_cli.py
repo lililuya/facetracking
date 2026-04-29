@@ -1,4 +1,5 @@
 import os
+import queue
 import shutil
 import unittest
 import uuid
@@ -491,6 +492,98 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
             input_root_hint=tmpdir,
             items=aggregated_items,
         )
+
+    def test_dispatch_parallel_jobs_raises_and_cleans_up_when_worker_exits_without_result(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import _dispatch_parallel_jobs
+
+        class FakeJobQueue:
+            def __init__(self):
+                self.items = []
+
+            def put(self, item):
+                self.items.append(item)
+
+        class FakeResultQueue:
+            def __init__(self):
+                self.calls = 0
+
+            def get(self, timeout=None):
+                self.calls += 1
+                if timeout is None:
+                    raise AssertionError("result_queue.get() must use a timeout while polling")
+                raise queue.Empty()
+
+        class FakeWorker:
+            def __init__(self, pid, exitcode, *, alive):
+                self.pid = pid
+                self.exitcode = exitcode
+                self._alive = alive
+                self.started = False
+                self.terminated = False
+                self.join_calls = 0
+
+            def start(self):
+                self.started = True
+
+            def is_alive(self):
+                return self._alive
+
+            def terminate(self):
+                self.terminated = True
+                self._alive = False
+
+            def join(self, timeout=None):
+                del timeout
+                self.join_calls += 1
+
+        class FakeContext:
+            def __init__(self, workers):
+                self._workers = list(workers)
+                self.job_queue = FakeJobQueue()
+                self.result_queue = FakeResultQueue()
+                self.process_calls = []
+
+            def Queue(self):
+                if not hasattr(self, "_queue_count"):
+                    self._queue_count = 0
+                self._queue_count += 1
+                return self.job_queue if self._queue_count == 1 else self.result_queue
+
+            def Process(self, **kwargs):
+                self.process_calls.append(kwargs)
+                return self._workers[len(self.process_calls) - 1]
+
+        samples = [
+            {"input": "/tmp/a.mp4", "sample_id": "a", "sample_uuid": "uuid-a"},
+            {"input": "/tmp/b.mp4", "sample_id": "b", "sample_uuid": "uuid-b"},
+        ]
+        crashed_worker = FakeWorker(pid=321, exitcode=17, alive=False)
+        healthy_worker = FakeWorker(pid=654, exitcode=None, alive=True)
+        fake_ctx = FakeContext([crashed_worker, healthy_worker])
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen.multiprocessing.get_context",
+            return_value=fake_ctx,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "parallel face tracking worker failed"):
+                _dispatch_parallel_jobs(
+                    samples=samples,
+                    output_root="/tmp/out",
+                    provider="buffalo_l",
+                    gpu_ids=[0],
+                    workers_per_gpu=2,
+                    min_clip_seconds=0.5,
+                    target_fps=None,
+                    continue_on_error=False,
+                )
+
+        self.assertEqual(fake_ctx.result_queue.calls, 1)
+        self.assertTrue(crashed_worker.started)
+        self.assertTrue(healthy_worker.started)
+        self.assertGreaterEqual(crashed_worker.join_calls, 1)
+        self.assertGreaterEqual(healthy_worker.join_calls, 1)
+        self.assertFalse(crashed_worker.terminated)
+        self.assertTrue(healthy_worker.terminated)
 
 
 if __name__ == "__main__":

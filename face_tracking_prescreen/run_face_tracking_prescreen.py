@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import multiprocessing
 import os
+import queue
 import sys
 
 
@@ -230,16 +231,40 @@ def _dispatch_parallel_jobs(
         job_queue.put(None)
 
     results_by_index: dict[int, dict] = {}
-    try:
-        for _ in range(len(samples)):
-            result = result_queue.get()
-            results_by_index[int(result["job_index"])] = dict(result["item"])
-    finally:
+
+    def _cleanup_workers() -> None:
         for worker in workers:
-            worker.join()
+            if worker.exitcode is None and worker.is_alive():
+                worker.terminate()
+        for worker in workers:
+            worker.join(timeout=1.0)
+
+    try:
+        while len(results_by_index) < len(samples):
+            try:
+                result = result_queue.get(timeout=0.1)
+            except queue.Empty:
+                crashed_workers = [worker.pid for worker in workers if worker.exitcode not in (0, None)]
+                if crashed_workers:
+                    _cleanup_workers()
+                    raise RuntimeError(f"parallel face tracking worker failed: {crashed_workers}")
+
+                if all(worker.exitcode is not None or not worker.is_alive() for worker in workers):
+                    _cleanup_workers()
+                    raise RuntimeError("parallel face tracking worker exited before producing all results")
+                continue
+
+            results_by_index[int(result["job_index"])] = dict(result["item"])
+
+        for worker in workers:
+            worker.join(timeout=1.0)
+    except Exception:
+        _cleanup_workers()
+        raise
 
     crashed_workers = [worker.pid for worker in workers if worker.exitcode not in (0, None)]
     if crashed_workers:
+        _cleanup_workers()
         raise RuntimeError(f"parallel face tracking worker failed: {crashed_workers}")
 
     return [results_by_index[index] for index in range(len(samples))]
