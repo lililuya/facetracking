@@ -190,6 +190,10 @@ Each item in `items` currently includes:
 - `drop_reasons`
 - `dropped_segments`
 
+Failed items may also include:
+
+- `error`: the exception message recorded for that failed sample
+
 Typical `status` values are:
 
 - `completed`
