@@ -1,0 +1,282 @@
+import os
+import shutil
+import unittest
+import uuid
+from unittest import mock
+
+
+class FaceTrackingPrescreenCliTests(unittest.TestCase):
+    def make_tempdir(self):
+        base_dir = os.path.abspath(".tmp_test")
+        os.makedirs(base_dir, exist_ok=True)
+        tmpdir = os.path.join(base_dir, f"face_tracking_prescreen_cli_{uuid.uuid4().hex}")
+        os.makedirs(tmpdir)
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        return tmpdir
+
+    def test_build_parser_accepts_required_cli_options(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import build_parser
+
+        parser = build_parser()
+
+        args = parser.parse_args(
+            [
+                "--input_video",
+                "video.mp4",
+                "--output_root",
+                "out",
+                "--min_clip_seconds",
+                "1.5",
+                "--target_fps",
+                "12",
+                "--provider",
+                "antelopev2",
+                "--gpus",
+                "0,2",
+                "--workers_per_gpu",
+                "3",
+                "--max_samples",
+                "7",
+                "--continue_on_error",
+            ]
+        )
+
+        self.assertEqual(args.input_video, "video.mp4")
+        self.assertEqual(args.input_root, "")
+        self.assertEqual(args.input_list, "")
+        self.assertEqual(args.output_root, "out")
+        self.assertEqual(args.min_clip_seconds, 1.5)
+        self.assertEqual(args.target_fps, 12.0)
+        self.assertEqual(args.provider, "antelopev2")
+        self.assertEqual(args.gpus, "0,2")
+        self.assertEqual(args.workers_per_gpu, 3)
+        self.assertEqual(args.max_samples, 7)
+        self.assertTrue(args.continue_on_error)
+
+    def test_main_runs_serial_batch_and_updates_summary(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import main
+
+        tmpdir = self.make_tempdir()
+        input_video = os.path.join(tmpdir, "video.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        with open(input_video, "wb") as handle:
+            handle.write(b"video")
+
+        discovered_samples = [{"input": input_video, "sample_id": "video"}]
+        extracted_result = {
+            "clip_dirs": [os.path.join(output_root, "clips", "uuid-1_face01_seg001")],
+            "summary_item": {
+                "sample_uuid": "uuid-1",
+                "source_path": os.path.abspath(input_video),
+                "status": "completed",
+                "kept_clip_count": 1,
+                "clip_ids": ["uuid-1_face01_seg001"],
+                "dropped_segment_count": 0,
+                "drop_reasons": [],
+                "dropped_segments": [],
+            },
+        }
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen.discover_samples",
+            return_value=discovered_samples,
+        ) as discover_mock:
+            with mock.patch(
+                "face_tracking_prescreen.run_face_tracking_prescreen.resolve_or_create_sample_uuid",
+                return_value="uuid-1",
+            ) as uuid_mock:
+                with mock.patch(
+                    "face_tracking_prescreen.run_face_tracking_prescreen.InsightFaceBackend"
+                ) as backend_cls:
+                    backend_instance = backend_cls.return_value
+                    with mock.patch(
+                        "face_tracking_prescreen.run_face_tracking_prescreen.extract_face_clips_from_video",
+                        return_value=extracted_result,
+                    ) as extract_mock:
+                        with mock.patch(
+                            "face_tracking_prescreen.run_face_tracking_prescreen.update_face_clip_batch_summary"
+                        ) as summary_mock:
+                            result = main(
+                                [
+                                    "--input_video",
+                                    input_video,
+                                    "--output_root",
+                                    output_root,
+                                    "--min_clip_seconds",
+                                    "1.25",
+                                    "--target_fps",
+                                    "15",
+                                    "--provider",
+                                    "buffalo_l",
+                                    "--gpus",
+                                    "0,1",
+                                    "--workers_per_gpu",
+                                    "4",
+                                    "--max_samples",
+                                    "9",
+                                ]
+                            )
+
+        self.assertEqual(result, [extracted_result["summary_item"]])
+        discover_mock.assert_called_once_with(
+            input_video=input_video,
+            input_root="",
+            input_list="",
+            max_samples=9,
+        )
+        uuid_mock.assert_called_once_with(
+            output_root,
+            input_video,
+            sample_id="video",
+            working_output_dir="",
+        )
+        backend_cls.assert_called_once_with(provider="buffalo_l", ctx_id=0)
+        extract_mock.assert_called_once_with(
+            input_video=input_video,
+            output_root=os.path.join(output_root, "samples", "uuid-1"),
+            sample_uuid="uuid-1",
+            face_backend=backend_instance,
+            sample_id="video",
+            min_clip_seconds=1.25,
+            target_fps=15.0,
+            max_samples=9,
+        )
+        summary_mock.assert_called_once_with(
+            output_root,
+            input_video=input_video,
+            item=extracted_result["summary_item"],
+        )
+
+    def test_main_records_failed_item_and_reraises_by_default(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import main
+
+        tmpdir = self.make_tempdir()
+        input_video = os.path.join(tmpdir, "video.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        with open(input_video, "wb") as handle:
+            handle.write(b"video")
+
+        discovered_samples = [{"input": input_video, "sample_id": "video"}]
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen.discover_samples",
+            return_value=discovered_samples,
+        ):
+            with mock.patch(
+                "face_tracking_prescreen.run_face_tracking_prescreen.resolve_or_create_sample_uuid",
+                return_value="uuid-1",
+            ):
+                with mock.patch(
+                    "face_tracking_prescreen.run_face_tracking_prescreen.InsightFaceBackend"
+                ):
+                    with mock.patch(
+                        "face_tracking_prescreen.run_face_tracking_prescreen.extract_face_clips_from_video",
+                        side_effect=RuntimeError("boom"),
+                    ):
+                        with mock.patch(
+                            "face_tracking_prescreen.run_face_tracking_prescreen.update_face_clip_batch_summary"
+                        ) as summary_mock:
+                            with self.assertRaisesRegex(RuntimeError, "boom"):
+                                main(
+                                    [
+                                        "--input_video",
+                                        input_video,
+                                        "--output_root",
+                                        output_root,
+                                        "--min_clip_seconds",
+                                        "1.0",
+                                    ]
+                                )
+
+        summary_item = summary_mock.call_args.kwargs["item"]
+        self.assertEqual(summary_item["sample_uuid"], "uuid-1")
+        self.assertEqual(summary_item["source_path"], os.path.abspath(input_video))
+        self.assertEqual(summary_item["status"], "failed")
+        self.assertEqual(summary_item["error"], "boom")
+        self.assertEqual(summary_item["kept_clip_count"], 0)
+        self.assertEqual(summary_item["clip_ids"], [])
+        self.assertEqual(summary_item["dropped_segment_count"], 0)
+        self.assertEqual(summary_item["drop_reasons"], [])
+        self.assertEqual(summary_item["dropped_segments"], [])
+
+    def test_main_records_failed_item_and_continues_when_requested(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import main
+
+        tmpdir = self.make_tempdir()
+        first_video = os.path.join(tmpdir, "first.mp4")
+        second_video = os.path.join(tmpdir, "second.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        for path in (first_video, second_video):
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+
+        discovered_samples = [
+            {"input": first_video, "sample_id": "first"},
+            {"input": second_video, "sample_id": "second"},
+        ]
+        second_result = {
+            "clip_dirs": [os.path.join(output_root, "clips", "uuid-2_face01_seg001")],
+            "summary_item": {
+                "sample_uuid": "uuid-2",
+                "source_path": os.path.abspath(second_video),
+                "status": "completed_no_clips",
+                "kept_clip_count": 0,
+                "clip_ids": [],
+                "dropped_segment_count": 1,
+                "drop_reasons": ["shorter_than_min_duration"],
+                "dropped_segments": [{"reason": "shorter_than_min_duration"}],
+            },
+        }
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen.discover_samples",
+            return_value=discovered_samples,
+        ):
+            with mock.patch(
+                "face_tracking_prescreen.run_face_tracking_prescreen.resolve_or_create_sample_uuid",
+                side_effect=["uuid-1", "uuid-2"],
+            ):
+                with mock.patch(
+                    "face_tracking_prescreen.run_face_tracking_prescreen.InsightFaceBackend"
+                ):
+                    with mock.patch(
+                        "face_tracking_prescreen.run_face_tracking_prescreen.extract_face_clips_from_video",
+                        side_effect=[RuntimeError("boom"), second_result],
+                    ):
+                        with mock.patch(
+                            "face_tracking_prescreen.run_face_tracking_prescreen.update_face_clip_batch_summary"
+                        ) as summary_mock:
+                            result = main(
+                                [
+                                    "--input_root",
+                                    tmpdir,
+                                    "--output_root",
+                                    output_root,
+                                    "--min_clip_seconds",
+                                    "1.0",
+                                    "--continue_on_error",
+                                ]
+                            )
+
+        self.assertEqual(
+            result,
+            [
+                {
+                    "sample_uuid": "uuid-1",
+                    "source_path": os.path.abspath(first_video),
+                    "status": "failed",
+                    "error": "boom",
+                    "kept_clip_count": 0,
+                    "clip_ids": [],
+                    "dropped_segment_count": 0,
+                    "drop_reasons": [],
+                    "dropped_segments": [],
+                },
+                second_result["summary_item"],
+            ],
+        )
+        self.assertEqual(summary_mock.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
