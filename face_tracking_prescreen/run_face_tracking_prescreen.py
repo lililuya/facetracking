@@ -81,12 +81,11 @@ def run_serial_batch(
         source_path = sample["input"]
         sample_id = sample.get("sample_id", "")
         sample_uuid = sample["sample_uuid"]
-        sample_output_root = os.path.join(output_root, "samples", sample_uuid)
 
         try:
             result = extract_face_clips_from_video(
                 input_video=source_path,
-                output_root=sample_output_root,
+                output_root=output_root,
                 sample_uuid=sample_uuid,
                 face_backend=backend,
                 sample_id=sample_id,

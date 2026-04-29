@@ -122,7 +122,7 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
         backend_factory.assert_called_once_with(provider="buffalo_l", ctx_id=0)
         extract_mock.assert_called_once_with(
             input_video=input_video,
-            output_root=os.path.join(output_root, "samples", "uuid-1"),
+            output_root=output_root,
             sample_uuid="uuid-1",
             face_backend=backend_instance,
             sample_id="video",
