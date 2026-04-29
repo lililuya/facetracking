@@ -183,3 +183,56 @@ def update_face_clip_batch_summary(output_root: str, *, input_video: str, item: 
         ),
     }
     write_json(summary_path, summary)
+
+
+def rewrite_batch_summary_from_items(output_root: str, *, input_root_hint: str, items: list[dict]) -> None:
+    output_root = os.path.abspath(output_root)
+    normalized_items: list[dict] = []
+    source_dirs: list[str] = []
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        normalized_item = dict(item)
+        source_path = normalized_item.get("source_path", "")
+        if source_path:
+            normalized_source_path = os.path.abspath(source_path)
+            normalized_item["source_path"] = normalized_source_path
+            source_dirs.append(os.path.dirname(normalized_source_path))
+        normalized_items.append(normalized_item)
+
+    if source_dirs:
+        try:
+            input_dir = os.path.commonpath(source_dirs)
+        except ValueError:
+            input_dir = source_dirs[0]
+    else:
+        input_dir = os.path.abspath(input_root_hint) if input_root_hint else ""
+
+    summary = {
+        "input_dir": input_dir,
+        "output_dir": output_root,
+        "items": normalized_items,
+        "video_count_total": len(normalized_items),
+        "video_count_completed": sum(
+            1
+            for existing in normalized_items
+            if isinstance(existing, dict) and existing.get("status") in COMPLETED_STATUSES
+        ),
+        "video_count_failed": sum(
+            1
+            for existing in normalized_items
+            if isinstance(existing, dict) and existing.get("status") == "failed"
+        ),
+        "clip_count_kept": sum(
+            int(existing.get("kept_clip_count", 0) or 0)
+            for existing in normalized_items
+            if isinstance(existing, dict)
+        ),
+        "clip_count_dropped": sum(
+            int(existing.get("dropped_segment_count", 0) or 0)
+            for existing in normalized_items
+            if isinstance(existing, dict)
+        ),
+    }
+    write_json(os.path.join(output_root, FACE_CLIP_BATCH_SUMMARY_FILENAME), summary)

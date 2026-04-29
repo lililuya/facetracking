@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import multiprocessing
 import os
 import sys
 
@@ -12,6 +13,7 @@ if __package__ is None or __package__ == "":
 
     from face_tracking_prescreen.face_backend import InsightFaceBackend
     from face_tracking_prescreen.io_utils import (
+        rewrite_batch_summary_from_items,
         resolve_or_create_sample_uuid,
         update_face_clip_batch_summary,
     )
@@ -19,7 +21,11 @@ if __package__ is None or __package__ == "":
     from face_tracking_prescreen.sample_discovery import discover_samples
 else:
     from .face_backend import InsightFaceBackend
-    from .io_utils import resolve_or_create_sample_uuid, update_face_clip_batch_summary
+    from .io_utils import (
+        resolve_or_create_sample_uuid,
+        rewrite_batch_summary_from_items,
+        update_face_clip_batch_summary,
+    )
     from .pipeline import extract_face_clips_from_video
     from .sample_discovery import discover_samples
 
@@ -41,13 +47,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _resolve_ctx_id(gpus: str) -> int:
-    tokens = [token.strip() for token in str(gpus).split(",") if token.strip()]
+    return parse_gpu_ids(gpus)[0]
+
+
+def parse_gpu_ids(raw_value) -> list[int]:
+    tokens = [token.strip() for token in str(raw_value).split(",") if token.strip()]
     if not tokens:
-        return 0
-    try:
-        return int(tokens[0])
-    except ValueError:
-        return 0
+        return [0]
+
+    gpu_ids: list[int] = []
+    for token in tokens:
+        gpu_ids.append(int(token))
+    return gpu_ids
 
 
 def _build_failed_summary_item(*, sample_uuid: str, source_path: str, error: Exception) -> dict:
@@ -119,6 +130,167 @@ def run_serial_batch(
     return summary_items
 
 
+def _worker_loop(
+    job_queue,
+    result_queue,
+    *,
+    provider,
+    gpu_id,
+    slot_index,
+    output_root,
+    min_clip_seconds,
+    target_fps,
+    backend_factory=InsightFaceBackend,
+) -> None:
+    del slot_index
+    backend = None
+    backend_error: Exception | None = None
+    try:
+        backend = backend_factory(provider=provider, ctx_id=gpu_id)
+    except Exception as exc:
+        backend_error = exc
+
+    while True:
+        job = job_queue.get()
+        if job is None:
+            return
+
+        job_index = int(job["job_index"])
+        sample = dict(job["sample"])
+        source_path = sample["input"]
+        sample_id = sample.get("sample_id", "")
+        sample_uuid = sample["sample_uuid"]
+
+        try:
+            if backend_error is not None or backend is None:
+                raise RuntimeError(str(backend_error) if backend_error is not None else "worker backend unavailable")
+
+            result = extract_face_clips_from_video(
+                input_video=source_path,
+                output_root=output_root,
+                sample_uuid=sample_uuid,
+                face_backend=backend,
+                sample_id=sample_id,
+                min_clip_seconds=min_clip_seconds,
+                target_fps=target_fps,
+            )
+            summary_item = result["summary_item"]
+        except Exception as exc:
+            summary_item = _build_failed_summary_item(
+                sample_uuid=sample_uuid,
+                source_path=source_path,
+                error=exc,
+            )
+
+        result_queue.put({"job_index": job_index, "item": summary_item})
+
+
+def _dispatch_parallel_jobs(
+    *,
+    samples,
+    output_root,
+    provider,
+    gpu_ids,
+    workers_per_gpu,
+    min_clip_seconds,
+    target_fps,
+    continue_on_error,
+) -> list[dict]:
+    del continue_on_error
+    if not samples:
+        return []
+
+    ctx = multiprocessing.get_context("spawn")
+    job_queue = ctx.Queue()
+    result_queue = ctx.Queue()
+    worker_count = max(1, len(gpu_ids) * max(1, int(workers_per_gpu)))
+    workers = []
+
+    for gpu_id in gpu_ids:
+        for _slot_index in range(max(1, int(workers_per_gpu))):
+            worker = ctx.Process(
+                target=_worker_loop,
+                kwargs={
+                    "job_queue": job_queue,
+                    "result_queue": result_queue,
+                    "provider": provider,
+                    "gpu_id": int(gpu_id),
+                    "slot_index": int(_slot_index),
+                    "output_root": output_root,
+                    "min_clip_seconds": min_clip_seconds,
+                    "target_fps": target_fps,
+                },
+            )
+            worker.start()
+            workers.append(worker)
+
+    for job_index, sample in enumerate(samples):
+        job_queue.put({"job_index": job_index, "sample": dict(sample)})
+    for _ in range(worker_count):
+        job_queue.put(None)
+
+    results_by_index: dict[int, dict] = {}
+    try:
+        for _ in range(len(samples)):
+            result = result_queue.get()
+            results_by_index[int(result["job_index"])] = dict(result["item"])
+    finally:
+        for worker in workers:
+            worker.join()
+
+    crashed_workers = [worker.pid for worker in workers if worker.exitcode not in (0, None)]
+    if crashed_workers:
+        raise RuntimeError(f"parallel face tracking worker failed: {crashed_workers}")
+
+    return [results_by_index[index] for index in range(len(samples))]
+
+
+def run_parallel_batch(
+    *,
+    samples,
+    output_root,
+    provider,
+    gpu_ids,
+    workers_per_gpu,
+    min_clip_seconds,
+    target_fps,
+    continue_on_error,
+) -> list[dict]:
+    output_root = os.path.abspath(output_root)
+    summary_items = _dispatch_parallel_jobs(
+        samples=samples,
+        output_root=output_root,
+        provider=provider,
+        gpu_ids=gpu_ids,
+        workers_per_gpu=workers_per_gpu,
+        min_clip_seconds=min_clip_seconds,
+        target_fps=target_fps,
+        continue_on_error=continue_on_error,
+    )
+
+    input_root_hint = ""
+    source_paths = [os.path.abspath(sample["input"]) for sample in samples if sample.get("input")]
+    if source_paths:
+        source_dirs = [os.path.dirname(source_path) for source_path in source_paths]
+        try:
+            input_root_hint = os.path.commonpath(source_dirs)
+        except ValueError:
+            input_root_hint = source_dirs[0]
+
+    rewrite_batch_summary_from_items(
+        output_root,
+        input_root_hint=input_root_hint,
+        items=summary_items,
+    )
+
+    if not continue_on_error:
+        for item in summary_items:
+            if item.get("status") == "failed":
+                raise RuntimeError(item.get("error", "parallel face tracking batch failed"))
+
+    return summary_items
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -144,15 +316,28 @@ def main(argv: list[str] | None = None) -> int:
         )
         prepared_samples.append(prepared_sample)
 
-    run_serial_batch(
-        prepared_samples,
-        output_root,
-        args.provider,
-        _resolve_ctx_id(args.gpus),
-        args.min_clip_seconds,
-        args.target_fps,
-        args.continue_on_error,
-    )
+    gpu_ids = parse_gpu_ids(args.gpus)
+    if len(prepared_samples) == 1 and int(args.workers_per_gpu) == 1:
+        run_serial_batch(
+            prepared_samples,
+            output_root,
+            args.provider,
+            gpu_ids[0],
+            args.min_clip_seconds,
+            args.target_fps,
+            args.continue_on_error,
+        )
+    else:
+        run_parallel_batch(
+            samples=prepared_samples,
+            output_root=output_root,
+            provider=args.provider,
+            gpu_ids=gpu_ids,
+            workers_per_gpu=args.workers_per_gpu,
+            min_clip_seconds=args.min_clip_seconds,
+            target_fps=args.target_fps,
+            continue_on_error=args.continue_on_error,
+        )
     return 0
 
 

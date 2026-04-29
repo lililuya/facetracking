@@ -306,6 +306,192 @@ class FaceTrackingPrescreenCliTests(unittest.TestCase):
             True,
         )
 
+    def test_main_uses_parallel_batch_when_multiple_samples_or_workers_requested(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import main
+
+        tmpdir = self.make_tempdir()
+        first_video = os.path.join(tmpdir, "first.mp4")
+        second_video = os.path.join(tmpdir, "second.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        for path in (first_video, second_video):
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+
+        discovered_samples = [
+            {"input": first_video, "sample_id": "first"},
+            {"input": second_video, "sample_id": "second"},
+        ]
+
+        def assign_uuid(output_root_arg, source_path, *, sample_id, working_output_dir):
+            del output_root_arg, working_output_dir
+            return f"uuid-{sample_id}"
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen.discover_samples",
+            return_value=discovered_samples,
+        ):
+            with mock.patch(
+                "face_tracking_prescreen.run_face_tracking_prescreen.resolve_or_create_sample_uuid",
+                side_effect=assign_uuid,
+            ):
+                with mock.patch(
+                    "face_tracking_prescreen.run_face_tracking_prescreen.run_serial_batch"
+                ) as serial_mock:
+                    with mock.patch(
+                        "face_tracking_prescreen.run_face_tracking_prescreen.run_parallel_batch"
+                    ) as parallel_mock:
+                        result = main(
+                            [
+                                "--input_root",
+                                tmpdir,
+                                "--output_root",
+                                output_root,
+                                "--gpus",
+                                "2,5",
+                                "--workers_per_gpu",
+                                "3",
+                            ]
+                        )
+
+        self.assertEqual(result, 0)
+        serial_mock.assert_not_called()
+        parallel_mock.assert_called_once_with(
+            samples=[
+                {"input": first_video, "sample_id": "first", "sample_uuid": "uuid-first"},
+                {"input": second_video, "sample_id": "second", "sample_uuid": "uuid-second"},
+            ],
+            output_root=output_root,
+            provider="buffalo_l",
+            gpu_ids=[2, 5],
+            workers_per_gpu=3,
+            min_clip_seconds=0.2,
+            target_fps=None,
+            continue_on_error=False,
+        )
+
+    def test_run_parallel_batch_rewrites_summary_once_from_parent_aggregated_items(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import run_parallel_batch
+
+        tmpdir = self.make_tempdir()
+        first_video = os.path.join(tmpdir, "first.mp4")
+        second_video = os.path.join(tmpdir, "second.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        os.makedirs(output_root, exist_ok=True)
+        for path in (first_video, second_video):
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+
+        samples = [
+            {"input": first_video, "sample_id": "first", "sample_uuid": "uuid-1"},
+            {"input": second_video, "sample_id": "second", "sample_uuid": "uuid-2"},
+        ]
+        aggregated_items = [
+            {
+                "sample_uuid": "uuid-1",
+                "source_path": os.path.abspath(first_video),
+                "status": "completed",
+                "kept_clip_count": 1,
+                "clip_ids": ["uuid-1_face01_seg001"],
+                "dropped_segment_count": 0,
+                "drop_reasons": [],
+                "dropped_segments": [],
+            },
+            {
+                "sample_uuid": "uuid-2",
+                "source_path": os.path.abspath(second_video),
+                "status": "completed_no_clips",
+                "kept_clip_count": 0,
+                "clip_ids": [],
+                "dropped_segment_count": 1,
+                "drop_reasons": ["shorter_than_min_duration"],
+                "dropped_segments": [{"reason": "shorter_than_min_duration"}],
+            },
+        ]
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen._dispatch_parallel_jobs",
+            return_value=aggregated_items,
+        ) as dispatch_mock:
+            with mock.patch(
+                "face_tracking_prescreen.run_face_tracking_prescreen.rewrite_batch_summary_from_items"
+            ) as rewrite_mock:
+                result = run_parallel_batch(
+                    samples=samples,
+                    output_root=output_root,
+                    provider="buffalo_l",
+                    gpu_ids=[0, 1],
+                    workers_per_gpu=2,
+                    min_clip_seconds=0.5,
+                    target_fps=12.0,
+                    continue_on_error=False,
+                )
+
+        self.assertEqual(result, aggregated_items)
+        dispatch_mock.assert_called_once_with(
+            samples=samples,
+            output_root=output_root,
+            provider="buffalo_l",
+            gpu_ids=[0, 1],
+            workers_per_gpu=2,
+            min_clip_seconds=0.5,
+            target_fps=12.0,
+            continue_on_error=False,
+        )
+        rewrite_mock.assert_called_once_with(
+            output_root,
+            input_root_hint=tmpdir,
+            items=aggregated_items,
+        )
+
+    def test_run_parallel_batch_raises_after_parent_summary_rewrite_when_item_failed(self):
+        from face_tracking_prescreen.run_face_tracking_prescreen import run_parallel_batch
+
+        tmpdir = self.make_tempdir()
+        input_video = os.path.join(tmpdir, "video.mp4")
+        output_root = os.path.join(tmpdir, "output")
+        with open(input_video, "wb") as handle:
+            handle.write(b"video")
+
+        samples = [{"input": input_video, "sample_id": "video", "sample_uuid": "uuid-1"}]
+        aggregated_items = [
+            {
+                "sample_uuid": "uuid-1",
+                "source_path": os.path.abspath(input_video),
+                "status": "failed",
+                "error": "boom",
+                "kept_clip_count": 0,
+                "clip_ids": [],
+                "dropped_segment_count": 0,
+                "drop_reasons": [],
+                "dropped_segments": [],
+            }
+        ]
+
+        with mock.patch(
+            "face_tracking_prescreen.run_face_tracking_prescreen._dispatch_parallel_jobs",
+            return_value=aggregated_items,
+        ):
+            with mock.patch(
+                "face_tracking_prescreen.run_face_tracking_prescreen.rewrite_batch_summary_from_items"
+            ) as rewrite_mock:
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    run_parallel_batch(
+                        samples=samples,
+                        output_root=output_root,
+                        provider="buffalo_l",
+                        gpu_ids=[0],
+                        workers_per_gpu=2,
+                        min_clip_seconds=0.5,
+                        target_fps=None,
+                        continue_on_error=False,
+                    )
+
+        rewrite_mock.assert_called_once_with(
+            output_root,
+            input_root_hint=tmpdir,
+            items=aggregated_items,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
