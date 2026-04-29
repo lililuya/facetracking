@@ -14,10 +14,31 @@ class FaceTrackingPrescreenSampleDiscoveryTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmpdir, True)
         return tmpdir
 
+    def test_package_marker_exports_version(self):
+        import face_tracking_prescreen
+
+        self.assertEqual(face_tracking_prescreen.__all__, ["__version__"])
+        self.assertEqual(face_tracking_prescreen.__version__, "0.1.0")
+
     def test_sample_id_from_input_uses_file_stem(self):
         from face_tracking_prescreen.sample_discovery import sample_id_from_input
 
         self.assertEqual(sample_id_from_input("nested/example.clip.mp4"), "example.clip")
+
+    def test_discover_samples_from_single_video_returns_absolute_input_and_id(self):
+        from face_tracking_prescreen.sample_discovery import discover_samples
+
+        tmpdir = self.make_tempdir()
+        video_path = os.path.join(tmpdir, "single.clip.mp4")
+        with open(video_path, "w", encoding="utf-8") as handle:
+            handle.write("x")
+
+        records = discover_samples(input_video=video_path)
+
+        self.assertEqual(
+            records,
+            [{"input": os.path.abspath(video_path), "sample_id": "single.clip"}],
+        )
 
     def test_discover_samples_from_directory_uses_top_level_mp4_only(self):
         from face_tracking_prescreen.sample_discovery import discover_samples
@@ -39,8 +60,8 @@ class FaceTrackingPrescreenSampleDiscoveryTests(unittest.TestCase):
         self.assertEqual(
             records,
             [
-                {"input_path": os.path.abspath(keep_a), "sample_id": "alpha"},
-                {"input_path": os.path.abspath(keep_b), "sample_id": "beta"},
+                {"input": os.path.abspath(keep_a), "sample_id": "alpha"},
+                {"input": os.path.abspath(keep_b), "sample_id": "beta"},
             ],
         )
 
@@ -60,17 +81,17 @@ class FaceTrackingPrescreenSampleDiscoveryTests(unittest.TestCase):
         input_list_path = os.path.join(tmpdir, "samples.jsonl")
         with open(input_list_path, "w", encoding="utf-8") as handle:
             handle.write(first + "\n")
-            handle.write(json.dumps({"input_path": second}) + "\n")
-            handle.write(json.dumps({"input_path": third, "sample_id": "manual-id"}) + "\n")
+            handle.write(json.dumps({"input": second}) + "\n")
+            handle.write(json.dumps({"input": third, "sample_id": "manual-id"}) + "\n")
 
         records = load_input_list(input_list_path)
 
         self.assertEqual(
             records,
             [
-                {"input_path": os.path.abspath(first), "sample_id": "scene"},
-                {"input_path": os.path.abspath(second), "sample_id": "scene__2"},
-                {"input_path": os.path.abspath(third), "sample_id": "manual-id"},
+                {"input": os.path.abspath(first), "sample_id": "scene"},
+                {"input": os.path.abspath(second), "sample_id": "scene__2"},
+                {"input": os.path.abspath(third), "sample_id": "manual-id"},
             ],
         )
 
@@ -86,8 +107,8 @@ class FaceTrackingPrescreenSampleDiscoveryTests(unittest.TestCase):
 
         input_list_path = os.path.join(tmpdir, "duplicate_ids.jsonl")
         with open(input_list_path, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"input_path": first, "sample_id": "dup"}) + "\n")
-            handle.write(json.dumps({"input_path": second, "sample_id": "dup"}) + "\n")
+            handle.write(json.dumps({"input": first, "sample_id": "dup"}) + "\n")
+            handle.write(json.dumps({"input": second, "sample_id": "dup"}) + "\n")
 
         with self.assertRaisesRegex(ValueError, "duplicate explicit sample_id"):
             load_input_list(input_list_path)

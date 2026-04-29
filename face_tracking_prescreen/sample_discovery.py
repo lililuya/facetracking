@@ -21,14 +21,14 @@ def _finalize_sample_ids(records: list[dict]) -> list[dict]:
                 raise ValueError(f"duplicate explicit sample_id: {sample_id}")
             explicit_ids.add(sample_id)
             used_ids[sample_id] = used_ids.get(sample_id, 0) + 1
-            finalized.append({"input_path": record["input_path"], "sample_id": sample_id})
+            finalized.append({"input": record["input"], "sample_id": sample_id})
             continue
 
-        base_id = sample_id_from_input(record["input_path"])
+        base_id = sample_id_from_input(record["input"])
         count = used_ids.get(base_id, 0) + 1
         used_ids[base_id] = count
         finalized_id = base_id if count == 1 else f"{base_id}__{count}"
-        finalized.append({"input_path": record["input_path"], "sample_id": finalized_id})
+        finalized.append({"input": record["input"], "sample_id": finalized_id})
 
     return finalized
 
@@ -44,7 +44,7 @@ def load_input_list(input_list: str) -> list[dict]:
 
             if line.startswith("{"):
                 payload = json.loads(line)
-                input_path = payload["input_path"]
+                input_path = payload["input"]
                 sample_id = payload.get("sample_id", "")
             else:
                 input_path = line
@@ -52,7 +52,7 @@ def load_input_list(input_list: str) -> list[dict]:
 
             records.append(
                 {
-                    "input_path": os.path.abspath(input_path),
+                    "input": os.path.abspath(input_path),
                     "sample_id": sample_id,
                 }
             )
@@ -75,7 +75,7 @@ def discover_samples(
         records = _finalize_sample_ids(
             [
                 {
-                    "input_path": os.path.abspath(input_video),
+                    "input": os.path.abspath(input_video),
                     "sample_id": "",
                 }
             ]
@@ -85,7 +85,7 @@ def discover_samples(
         records = _finalize_sample_ids(
             [
                 {
-                    "input_path": os.path.abspath(os.path.join(root, name)),
+                    "input": os.path.abspath(os.path.join(root, name)),
                     "sample_id": "",
                 }
                 for name in sorted(os.listdir(root))
