@@ -113,6 +113,31 @@ class FaceTrackingPrescreenSampleDiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate explicit sample_id"):
             load_input_list(input_list_path)
 
+    def test_load_input_list_avoids_explicit_collision_with_earlier_auto_id(self):
+        from face_tracking_prescreen.sample_discovery import load_input_list
+
+        tmpdir = self.make_tempdir()
+        first = os.path.join(tmpdir, "foo.mp4")
+        second = os.path.join(tmpdir, "bar.mp4")
+        for path in (first, second):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("x")
+
+        input_list_path = os.path.join(tmpdir, "mixed_collision.jsonl")
+        with open(input_list_path, "w", encoding="utf-8") as handle:
+            handle.write(first + "\n")
+            handle.write(json.dumps({"input": second, "sample_id": "foo"}) + "\n")
+
+        records = load_input_list(input_list_path)
+
+        self.assertEqual(
+            records,
+            [
+                {"input": os.path.abspath(first), "sample_id": "foo__2"},
+                {"input": os.path.abspath(second), "sample_id": "foo"},
+            ],
+        )
+
     def test_discover_samples_requires_exactly_one_input_mode(self):
         from face_tracking_prescreen.sample_discovery import discover_samples
 
