@@ -116,28 +116,36 @@ def update_face_clip_batch_summary(output_root: str, *, input_video: str, item: 
     if "source_path" in normalized_item:
         normalized_item["source_path"] = os.path.abspath(normalized_item["source_path"])
 
-    replacement_index = None
-    for index, existing in enumerate(items):
+    filtered_items = []
+    insert_index = None
+    for existing in items:
         if not isinstance(existing, dict):
+            filtered_items.append(existing)
             continue
 
         existing_source_path = os.path.abspath(existing.get("source_path", ""))
         existing_sample_uuid = existing.get("sample_uuid")
-
-        if (
-            normalized_item.get("source_path")
+        matches_source_path = (
+            bool(normalized_item.get("source_path"))
             and existing_source_path == normalized_item.get("source_path")
-        ) or (
-            normalized_item.get("sample_uuid")
+        )
+        matches_sample_uuid = (
+            bool(normalized_item.get("sample_uuid"))
             and existing_sample_uuid == normalized_item.get("sample_uuid")
-        ):
-            replacement_index = index
-            break
+        )
 
-    if replacement_index is None:
+        if matches_source_path or matches_sample_uuid:
+            if insert_index is None:
+                insert_index = len(filtered_items)
+            continue
+
+        filtered_items.append(existing)
+
+    items = filtered_items
+    if insert_index is None:
         items.append(normalized_item)
     else:
-        items[replacement_index] = normalized_item
+        items.insert(insert_index, normalized_item)
 
     source_dirs = []
     for existing in items:

@@ -249,6 +249,102 @@ class FaceTrackingPrescreenIoUtilsTests(unittest.TestCase):
             },
         )
 
+    def test_update_face_clip_batch_summary_collapses_stale_rows_matching_both_identifiers(self):
+        from face_tracking_prescreen.io_utils import (
+            update_face_clip_batch_summary,
+            write_json,
+        )
+
+        tmpdir = self.make_tempdir()
+        input_video = os.path.join(tmpdir, "batch_input.jsonl")
+        with open(input_video, "w", encoding="utf-8") as handle:
+            handle.write("")
+
+        source_a = os.path.abspath(os.path.join(tmpdir, "a.mp4"))
+        source_b = os.path.abspath(os.path.join(tmpdir, "b.mp4"))
+        source_c = os.path.abspath(os.path.join(tmpdir, "c.mp4"))
+        source_d = os.path.abspath(os.path.join(tmpdir, "d.mp4"))
+        summary_path = os.path.join(tmpdir, "batch_summary.json")
+        write_json(
+            summary_path,
+            {
+                "input_dir": tmpdir,
+                "output_dir": os.path.abspath(tmpdir),
+                "items": [
+                    {
+                        "sample_uuid": "uuid-stale-source",
+                        "source_path": source_a,
+                        "status": "failed",
+                        "kept_clip_count": 0,
+                        "dropped_segment_count": 4,
+                    },
+                    {
+                        "sample_uuid": "uuid-target",
+                        "source_path": source_b,
+                        "status": "failed",
+                        "kept_clip_count": 1,
+                        "dropped_segment_count": 2,
+                    },
+                    {
+                        "sample_uuid": "uuid-keep",
+                        "source_path": source_d,
+                        "status": "completed",
+                        "kept_clip_count": 5,
+                        "dropped_segment_count": 0,
+                    },
+                ],
+                "video_count_total": 3,
+                "video_count_completed": 1,
+                "video_count_failed": 2,
+                "clip_count_kept": 6,
+                "clip_count_dropped": 6,
+            },
+        )
+
+        update_face_clip_batch_summary(
+            tmpdir,
+            input_video=input_video,
+            item={
+                "sample_uuid": "uuid-target",
+                "source_path": source_a,
+                "status": "completed_no_clips",
+                "kept_clip_count": 0,
+                "dropped_segment_count": 1,
+            },
+        )
+
+        with open(summary_path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+
+        self.assertEqual(
+            payload,
+            {
+                "input_dir": tmpdir,
+                "output_dir": os.path.abspath(tmpdir),
+                "items": [
+                    {
+                        "sample_uuid": "uuid-target",
+                        "source_path": source_a,
+                        "status": "completed_no_clips",
+                        "kept_clip_count": 0,
+                        "dropped_segment_count": 1,
+                    },
+                    {
+                        "sample_uuid": "uuid-keep",
+                        "source_path": source_d,
+                        "status": "completed",
+                        "kept_clip_count": 5,
+                        "dropped_segment_count": 0,
+                    },
+                ],
+                "video_count_total": 2,
+                "video_count_completed": 2,
+                "video_count_failed": 0,
+                "clip_count_kept": 5,
+                "clip_count_dropped": 1,
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
